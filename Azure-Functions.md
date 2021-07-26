@@ -92,14 +92,14 @@ Assuming you have a similar configuration in `identityConfig.json`:
 
 To enable the web API to accept tokens emitted by Azure AD B2C, modify the authentication service registration to the following:
 
-    ```CSharp
-    builder.Services.AddAuthentication(sharedOptions =>
-    {
-        sharedOptions.DefaultScheme = Microsoft.Identity.Web.Constants.Bearer;
-        sharedOptions.DefaultChallengeScheme = Microsoft.Identity.Web.Constants.Bearer;
-    })
-    .AddMicrosoftWebApi(Configuration, "AzureAdB2C");
-    ```
+```CSharp
+builder.Services.AddAuthentication(sharedOptions =>
+{
+sharedOptions.DefaultScheme = Microsoft.Identity.Web.Constants.Bearer;
+sharedOptions.DefaultChallengeScheme = Microsoft.Identity.Web.Constants.Bearer;
+})
+.AddMicrosoftWebApi(Configuration, "AzureAdB2C");
+```
 
 ### Verification of scopes or app roles
 
