@@ -143,7 +143,7 @@ If you want to enable the ACL-based authorization, you'll need to set the `Allow
 
 ```json
 {
- "AzureAD"
+ "AzureAD":
  { 
   // other properties
   "AllowWebApiToBeAuthorizedByACL" : true,
