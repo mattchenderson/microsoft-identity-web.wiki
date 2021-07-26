@@ -25,7 +25,7 @@ If you want to add authentication to an existing Azure Functions app, the follow
 
 ## Azure Functions - Startup.cs
 
-The `appsettings.json` needs to have a section describing the Microsoft.Identity.Platform application
+Create an `identityConfig.json` file with the following structure describing your Microsoft Identity Platform application
 
 ```Json
 {
@@ -34,64 +34,47 @@ The `appsettings.json` needs to have a section describing the Microsoft.Identity
     "Domain": "msidentitysamplestesting.onmicrosoft.com",
     "TenantId": "7f58f645-c190-4ce5-9de4-e2b7acd2a6ab",
     "ClientId": "a4c2469b-cf84-4145-8f5f-cb7bacf814bc"
-  },
-...
+  }
 }
 ```
 
 To enable the Azure Function to be protected with the Microsoft identity platform:
 
-1. Add the Microsoft.Identity.Web and Microsoft.Identity.Web.UI NuGet packages
-1. Edit the `Startup.cs` file to add the authentication code. Add a constructor to get access to the `IConfiguration` object.
-   
-   ```CSharp
-   public Startup(IConfiguration configuration)
-   {
-       Configuration = configuration;
-   }
+1. Add the Microsoft.Identity.Web NuGet package
+1. If you don't have one already, create a `Startup.cs` file for [dependency injection in Azure Functions](https://docs.microsoft.com/azure/azure-functions/functions-dotnet-dependency-injection).
+1. Update the configuration to use the file you defined earlier. This goes in the `ConfigureAppConfiguration()` method.
 
-   public IConfiguration Configuration { get; }
-   ```
-
-   The authentication middleware goes into the `ConfigureServices()` method. Update it with the following code:
-
-   ```CSharp
-   services.AddAuthentication(sharedOptions =>
-            {
-                sharedOptions.DefaultScheme = Microsoft.Identity.Web.Constants.Bearer;
-                sharedOptions.DefaultChallengeScheme = Microsoft.Identity.Web.Constants.Bearer;
-            })
-           .AddMicrosoftWebApi(Configuration);
-   ```
-
-1. In the `Configure()` method add authentication and authorization middleware
     ```CSharp
-    // Get the azure function application directory. 'C:\whatever' for local and 'd:\home\whatever' for Azure
-    var executionContextOptions = builder.Services.BuildServiceProvider()
-        .GetService<IOptions<ExecutionContextOptions>>().Value;
+    public override void ConfigureAppConfiguration(IFunctionsConfigurationBuilder builder)
+    {
+        FunctionsHostBuilderContext context = builder.GetContext();
+        builder.ConfigurationBuilder
+           .AddJsonFile(Path.Combine(context.ApplicationRootPath, "identityConfig.json"), optional: true, reloadOnChange: false)
+           .AddEnvironmentVariables();
+    }
+    ```
 
-    var currentDirectory = executionContextOptions.AppDirectory;
+1. In the `Configure()` method, register the authentication and authorization services:
 
-    // Get the original configuration provider from the Azure Function
-    var configuration = builder.Services.BuildServiceProvider().GetService<IConfiguration>();
+    ```CSharp
+    var aadSection = builder.GetContext().Configuration.GetSection("AzureAd");
+    builder.Services.AddAuthentication(sharedOptions =>
+    {
+        sharedOptions.DefaultScheme = Microsoft.Identity.Web.Constants.Bearer;
+        sharedOptions.DefaultChallengeScheme = Microsoft.Identity.Web.Constants.Bearer;
+    })
+    .AddMicrosoftIdentityWebApi(builder.GetContext().Configuration);
 
-    // Create a new IConfigurationRoot and add our configuration along with Azure's original configuration 
-    Configuration = new ConfigurationBuilder()
-        .SetBasePath(currentDirectory)
-        .AddConfiguration(configuration) // Add the original function configuration 
-        .AddJsonFile("appsettings.json", optional: false, reloadOnChange: true)
-        .Build();
-
-    // Replace the Azure Function configuration with our new one
-    builder.Services.AddSingleton(Configuration);
-
-    ConfigureServices(builder.Services);
-   ```
+    builder.Services.AddAuthorization(options =>
+    {
+        options.FallbackPolicy = options.DefaultPolicy;
+    });
+    ```
 
 
 #### Case of a B2C Web API
 
-Assuming you have a similar configuration in `appsettings.json`:
+Assuming you have a similar configuration in `identityConfig.json`:
 
 ```Json
 {
@@ -103,71 +86,60 @@ Assuming you have a similar configuration in `appsettings.json`:
     "SignUpSignInPolicyId": "b2c_1_susi",
     "ResetPasswordPolicyId": "b2c_1_reset",
     "EditProfilePolicyId": "b2c_1_edit_profile" // Optional profile editing policy
-  },
-  // more here
-}
-```
-
-To enable the web API to accept tokens emitted by Azure AD B2C, have the following code in your Web API:
-
-```CSharp
-using Microsoft.Identity.Web;
-
-public class Startup
-{
-  ...
-  public void ConfigureServices(IServiceCollection services)
-  {
-   ...
-    services.AddAuthentication(sharedOptions =>
-            {
-                sharedOptions.DefaultScheme = Microsoft.Identity.Web.Constants.Bearer;
-                sharedOptions.DefaultChallengeScheme = Microsoft.Identity.Web.Constants.Bearer;
-            })
-           .AddMicrosoftWebApi(Configuration, "AzureAdB2C");
-   ...
   }
-  ...
 }
 ```
+
+To enable the web API to accept tokens emitted by Azure AD B2C, modify the authentication service registration to the following:
+
+    ```CSharp
+        builder.Services.AddAuthentication(sharedOptions =>
+        {
+            sharedOptions.DefaultScheme = Microsoft.Identity.Web.Constants.Bearer;
+            sharedOptions.DefaultChallengeScheme = Microsoft.Identity.Web.Constants.Bearer;
+        })
+        .AddMicrosoftWebApi(Configuration, "AzureAdB2C");
+    ```
 
 ### Verification of scopes or app roles
 
-In the service methods, Azure Functions apps needs to verify that the the token used to called them has the right:
+Your functions should verify that the caller has the right permissions in the form of:
 
 - scopes, in the case of APIs called on behalf of a user
 - app roles, in the case of APIs called by daemon applications
 
 #### Verify scopes in web APIs called on behalf of users
 
-An Azure Functions service that is called on behalf of users needs to verify the scopes in the service method using the `VerifyUserHasAnyAcceptedScope` extension method on the HttpContext or use the `RequiredScope` attribute, which takes directly the scopes to validate, or a key to the configuration settings where to look for these scopes..
+An function that is called on behalf of users needs to verify the scopes using the `VerifyUserHasAnyAcceptedScope()` extension method on the HttpContext.
 
 ```CSharp
 [FunctionName("SampleFunc")]
-[RequiredScope("access_as_user")]
-public async Task<IActionResult> Run([HttpTrigger(AuthorizationLevel.Anonymous, "get", "post", Route = null)] HttpRequest req)
+public async Task<IActionResult> Run(
+    [HttpTrigger(AuthorizationLevel.Anonymous, "get", "post", Route = null)] HttpRequest req,
+    ILogger log)
 {
-     var (authenticationStatus, authenticationResponse) =
-                await req.HttpContext.AuthenticateAzureFunctionAsync();
-     if (!authenticationStatus)
-                return authenticationResponse;
+    var (authenticationStatus, authenticationResponse) = await req.HttpContext.AuthenticateAzureFunctionAsync();
+    if (!authenticationStatus) {
+        return authenticationResponse;
+    }
+    req.HttpContext.VerifyUserHasAnyAcceptedScope(new string[] { "access_as_user" });
 
-     using var response = await _downstreamWebApi.CallWebApiForUserAsync("DownstreamApi").ConfigureAwait(false);
+    using var response = await _downstreamWebApi.CallWebApiForUserAsync("DownstreamApi").ConfigureAwait(false);
 
-...
+    // ...
 }
 ```
 
 #### Azure Functions called by daemon apps (using client credential flow)
 
-A web API that accepts daemon applications needs to:
+An app that accepts daemon applications needs to:
 - either verify the application roles in the controller actions (See [application roles](https://docs.microsoft.com/azure/active-directory/develop/scenario-protected-web-api-verification-scope-app-roles#verify-app-roles-in-apis-called-by-daemon-apps))
 - or be protected by an ACL-based authorization pattern to [control tokens without a roles claim](https://docs.microsoft.com/azure/active-directory/develop/v2-oauth2-client-creds-grant-flow#controlling-tokens-without-the-roles-claim)
 
 
 ##### To support ACL-based authorization
 
-If you want to enable the ACL-based authorization, you'll need to set the `AllowWebApiToBeAuthorizedByACL` to true in the configuration. otherwise, Microsoft Identity Web will no longer throw an exception when neither roles or scopes are not in the Claims provided If you set this property to true in the **appsettings.json** or programmatically, this is your responsibility to ensure the ACL mechanism.
+If you want to enable the ACL-based authorization, you'll need to set the `AllowWebApiToBeAuthorizedByACL` to true in the configuration. otherwise, Microsoft.Identity.Web will no longer throw an exception when neither roles or scopes are not in the Claims provided. If you set this property to true in the **identityConfig.json** or programmatically, this is your responsibility to ensure the ACL mechanism.
 
 ```json
 {
